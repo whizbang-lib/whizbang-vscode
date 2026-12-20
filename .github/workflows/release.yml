@@ -240,7 +240,7 @@ jobs:
 
       - name: Create GitHub Release (stable)
         if: ${{ !contains(needs.check-release.outputs.version, '-') }}
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           name: Release v${{ needs.check-release.outputs.version }}
@@ -250,7 +250,7 @@ jobs:
 
       - name: Create GitHub Pre-Release
         if: ${{ contains(needs.check-release.outputs.version, '-') }}
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           name: Pre-release v${{ needs.check-release.outputs.version }}
@@ -353,7 +353,7 @@ jobs:
           sha256sum "whizbang-${VERSION}.vsix" > "whizbang-${VERSION}.vsix.sha256"
 
       - name: Upload VSIX to GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           files: |
