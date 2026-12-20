@@ -1,9 +1,10 @@
 name: Release
 
 on:
-  # Trigger when a release PR is merged to main
-  pull_request:
-    types: [closed]
+  # The push a merged release PR makes to main, not the pull_request event: the publish environments admit only
+  # main, and GitHub evaluates an environment's branch policy against the run's ref, which for a pull_request run
+  # is refs/pull/N/merge. check-release finds the release PR through the pushed commit.
+  push:
     branches: [main]
 
   # Keep manual trigger for dry runs
@@ -32,6 +33,9 @@ jobs:
   check-release:
     name: Check Release Conditions
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # find the PR this push merged
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       version: ${{ steps.check.outputs.version }}
@@ -40,8 +44,9 @@ jobs:
         id: check
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_MERGED: ${{ github.event.pull_request.merged }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
           DRY_RUN: ${{ inputs.dry_run }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
@@ -55,22 +60,27 @@ jobs:
               echo "should_release=true" >> "$GITHUB_OUTPUT"
               echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
             fi
-          elif [ "$PR_MERGED" == "true" ]; then
-            # Check if PR title matches release pattern
-            if [[ "$PR_TITLE" =~ ^chore\(release\):\ v([0-9]+\.[0-9]+\.[0-9]+.*) ]]; then
+          else
+            # The PR whose merge produced this push to main, if any. Anything else that reaches main (a direct
+            # push, a merge of something that is not a release PR) does not release.
+            PR_JSON=$(gh api "repos/$REPO/commits/$SHA/pulls" \
+              --jq '[.[] | select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == env.SHA)][0] // empty')
+            PR_TITLE=$(jq -r '.title // ""' <<< "$PR_JSON")
+            PR_HEAD_REF=$(jq -r '.head.ref // ""' <<< "$PR_JSON")
+            if [ -z "$PR_JSON" ]; then
+              echo "This push to main did not come from a merged pull request; nothing to release."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "version=" >> "$GITHUB_OUTPUT"
+            elif [[ "$PR_HEAD_REF" == release/v* ]] && [[ "$PR_TITLE" =~ ^chore\(release\):\ v([0-9]+\.[0-9]+\.[0-9]+.*) ]]; then
               VERSION="${BASH_REMATCH[1]}"
               echo "Release PR merged - version: $VERSION"
               echo "should_release=true" >> "$GITHUB_OUTPUT"
               echo "version=$VERSION" >> "$GITHUB_OUTPUT"
             else
-              echo "PR merged but not a release PR"
+              echo "Merged PR is not a release PR (title '$PR_TITLE', branch '$PR_HEAD_REF')"
               echo "should_release=false" >> "$GITHUB_OUTPUT"
               echo "version=" >> "$GITHUB_OUTPUT"
             fi
-          else
-            echo "PR not merged, skipping"
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "version=" >> "$GITHUB_OUTPUT"
           fi
 
   # ============================================================================
@@ -87,7 +97,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Read Current Version
         id: current
@@ -123,7 +133,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/actions/notify-pushover
 
@@ -167,15 +177,29 @@ jobs:
     name: Create Release
     needs: [check-release, approve]
     runs-on: ubuntu-latest
+    # The release app's secrets live in this environment (develop, main and release/v* only).
+    environment: release-app
     permissions:
       contents: write
 
     steps:
+      # The release app pushes the tag, so a tag ruleset can let only that app create v* tags (GitHub
+      # Actions cannot be a ruleset bypass actor). Workflows: GitHub refuses an app a ref whose commit
+      # changes .github/workflows without it.
+      - name: Mint the release app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Configure Git
         run: |
@@ -216,7 +240,7 @@ jobs:
 
       - name: Create GitHub Release (stable)
         if: ${{ !contains(needs.check-release.outputs.version, '-') }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2.2.1
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           name: Release v${{ needs.check-release.outputs.version }}
@@ -226,7 +250,7 @@ jobs:
 
       - name: Create GitHub Pre-Release
         if: ${{ contains(needs.check-release.outputs.version, '-') }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2.2.1
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           name: Pre-release v${{ needs.check-release.outputs.version }}
@@ -255,20 +279,23 @@ jobs:
     needs: [check-release, release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # VSCE_PAT lives in this environment, not in the repository, so only a job running on main can read it.
+    # The human approval is the approve job's (vscode-publish); this environment has none of its own.
+    environment: vscode-marketplace
 
     steps:
       - name: Checkout tag
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: v${{ needs.check-release.outputs.version }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20.x'
+          node-version: '22.x'
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10
 
@@ -278,7 +305,7 @@ jobs:
           echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
 
       - name: Setup pnpm cache
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.STORE_PATH }}
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
@@ -326,7 +353,7 @@ jobs:
           sha256sum "whizbang-${VERSION}.vsix" > "whizbang-${VERSION}.vsix.sha256"
 
       - name: Upload VSIX to GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2.2.1
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: v${{ needs.check-release.outputs.version }}
           files: |
@@ -357,20 +384,30 @@ jobs:
     name: Sync Main to Develop
     needs: [check-release, publish]
     runs-on: ubuntu-latest
+    # The release app's secrets live in this environment (develop, main and release/v* only).
+    environment: release-app
     permissions:
       contents: write
       pull-requests: write
 
     steps:
+      # The release app opens the sync PR so its CI runs: a PR opened with GITHUB_TOKEN starts no workflow.
+      - name: Mint the release app token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create sync PR
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RELEASE_VERSION: ${{ needs.check-release.outputs.version }}
         run: |
           echo "Creating PR to sync main -> develop after v$RELEASE_VERSION release"
@@ -418,7 +455,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/actions/notify-pushover
 
@@ -467,7 +504,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/actions/notify-pushover
 
