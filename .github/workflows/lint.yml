@@ -41,5 +41,8 @@ jobs:
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
 
+    - name: Check type definitions match the supported VS Code
+      run: pnpm run check:vscode-alignment
+
     - name: Run ESLint
       run: pnpm run lint

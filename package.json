@@ -168,6 +168,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "pnpm run compile",
     "lint": "eslint src --ext ts",
+    "check:vscode-alignment": "node scripts/check-vscode-alignment.mjs",
     "test": "node ./out/test/runTest.js",
     "package": "pnpm run compile && vsce package --no-dependencies",
     "install-local": "pnpm run package && code --install-extension whizbang-0.2.0.vsix",
